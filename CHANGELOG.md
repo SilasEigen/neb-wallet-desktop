@@ -3,7 +3,7 @@
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/).
 
-## [Unreleased]
+## [0.1.1] - 2026-12-05
 
 - A payment that spends many coins is no longer refused with "fee below 1 base unit per byte": its fee is the
   size of the transaction when that is more than 0.0001 NEB. The Send and Review screens show "from 0.0001 NEB".

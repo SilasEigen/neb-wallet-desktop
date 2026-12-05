@@ -1,7 +1,7 @@
 [package]
 name = "neb-wallet-desktop"
 description = "Desktop wallet for NEB: a window on the neb-wallet library (keys, scan, coin selection, signing)."
-version = "0.1.0"
+version = "0.1.1"
 edition = "2024"
 license = "Apache-2.0"
 repository = "https://github.com/SilasEigen/neb-wallet-desktop"
