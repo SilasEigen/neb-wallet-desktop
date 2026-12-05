@@ -275,7 +275,7 @@ impl App {
         caption(ui, "AMOUNT");
         field(ui, &mut self.amount, "0.0", false);
         let spendable = self.balance.as_ref().map_or("-".to_string(), |b| b.spendable.clone());
-        ui.label(text(format!("Spendable {spendable} NEB \u{b7} fee {} NEB", backend::fee()), 12.0, GREY));
+        ui.label(text(format!("Spendable {spendable} NEB \u{b7} fee from {} NEB", backend::fee()), 12.0, GREY));
         // The button says what is missing, and turns green once the payment can be reviewed.
         let (has_address, has_amount) = (backend::is_address(&self.to), backend::is_amount(&self.amount));
         ui.with_layout(Layout::bottom_up(Align::Center), |ui| {
@@ -308,7 +308,7 @@ impl App {
             ui.label(text(wrapped(self.to.trim()), 15.0, WHITE));
             ui.add_space(6.0);
             caption(ui, "FEE");
-            ui.label(text(format!("{} NEB", backend::fee()), 15.0, WHITE));
+            ui.label(text(format!("from {} NEB", backend::fee()), 15.0, WHITE));
         });
         ui.label(text("A payment cannot be undone.", 12.0, GREY));
         self.error_line(ui);

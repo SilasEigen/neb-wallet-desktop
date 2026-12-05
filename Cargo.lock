@@ -1628,16 +1628,16 @@ dependencies = [
 
 [[package]]
 name = "neb-block"
-version = "1.0.1"
-source = "git+https://github.com/SilasEigen/neb?tag=v1.0.1#de456479e6ffc7ac94851e82584d686335ef9392"
+version = "1.1.0"
+source = "git+https://github.com/SilasEigen/neb?tag=v1.1.0#7605ba5132e09aa5412c89274e770b1d2682db9d"
 dependencies = [
  "blake3",
 ]
 
 [[package]]
 name = "neb-chain"
-version = "1.0.1"
-source = "git+https://github.com/SilasEigen/neb?tag=v1.0.1#de456479e6ffc7ac94851e82584d686335ef9392"
+version = "1.1.0"
+source = "git+https://github.com/SilasEigen/neb?tag=v1.1.0#7605ba5132e09aa5412c89274e770b1d2682db9d"
 dependencies = [
  "blake3",
  "ed25519-dalek",
@@ -1649,26 +1649,26 @@ dependencies = [
 
 [[package]]
 name = "neb-codec"
-version = "1.0.1"
-source = "git+https://github.com/SilasEigen/neb?tag=v1.0.1#de456479e6ffc7ac94851e82584d686335ef9392"
+version = "1.1.0"
+source = "git+https://github.com/SilasEigen/neb?tag=v1.1.0#7605ba5132e09aa5412c89274e770b1d2682db9d"
 
 [[package]]
 name = "neb-difficulty"
-version = "1.0.1"
-source = "git+https://github.com/SilasEigen/neb?tag=v1.0.1#de456479e6ffc7ac94851e82584d686335ef9392"
+version = "1.1.0"
+source = "git+https://github.com/SilasEigen/neb?tag=v1.1.0#7605ba5132e09aa5412c89274e770b1d2682db9d"
 dependencies = [
  "neb-block",
 ]
 
 [[package]]
 name = "neb-json"
-version = "1.0.1"
-source = "git+https://github.com/SilasEigen/neb?tag=v1.0.1#de456479e6ffc7ac94851e82584d686335ef9392"
+version = "1.1.0"
+source = "git+https://github.com/SilasEigen/neb?tag=v1.1.0#7605ba5132e09aa5412c89274e770b1d2682db9d"
 
 [[package]]
 name = "neb-pow"
-version = "1.0.1"
-source = "git+https://github.com/SilasEigen/neb?tag=v1.0.1#de456479e6ffc7ac94851e82584d686335ef9392"
+version = "1.1.0"
+source = "git+https://github.com/SilasEigen/neb?tag=v1.1.0#7605ba5132e09aa5412c89274e770b1d2682db9d"
 dependencies = [
  "blake3",
  "cc",
@@ -1676,8 +1676,8 @@ dependencies = [
 
 [[package]]
 name = "neb-wallet"
-version = "1.0.1"
-source = "git+https://github.com/SilasEigen/neb?tag=v1.0.1#de456479e6ffc7ac94851e82584d686335ef9392"
+version = "1.1.0"
+source = "git+https://github.com/SilasEigen/neb?tag=v1.1.0#7605ba5132e09aa5412c89274e770b1d2682db9d"
 dependencies = [
  "argon2",
  "blake3",

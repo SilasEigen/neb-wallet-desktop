@@ -2,9 +2,10 @@
 
 use std::path::{Path, PathBuf};
 
+use neb_chain::Transaction;
 use neb_json::Value;
-use neb_wallet::wallet::{change_lock, recipient_lock};
-use neb_wallet::{FEE, SelectError, Wallet, WalletKey, build_transaction, format_amount, parse_amount, select};
+use neb_wallet::wallet::{OwnedUtxo, change_lock, recipient_lock};
+use neb_wallet::{FEE, SelectError, Wallet, WalletError, WalletKey, format_amount, parse_amount, pay};
 
 use crate::remote;
 
@@ -133,6 +134,7 @@ pub fn balance(wallet: &Wallet, node: &str) -> Result<Balance, String> {
     })
 }
 
+/// The lowest fee of a payment. A payment that spends many coins pays its size in bytes instead, which is more.
 pub fn fee() -> String {
     format_amount(FEE)
 }
@@ -160,14 +162,30 @@ pub fn send(wallet: &Wallet, node: &str, to: &str, amount: &str) -> Result<Strin
     let change = change_lock(wallet).map_err(|e| e.to_string())?;
     let (node, tip) = remote::reach(node)?;
     let scan = remote::scan(&node, tip, wallet)?;
-    let selection = select(&scan.mature(), amount, FEE).map_err(|e| select_error(&e))?;
     // The chain id is the genesis block id (spec/node.md section 5.2).
     let genesis = remote::call(&node, "getblockhash", vec![Value::Number(0)])?;
     let chain_id = genesis.as_str().and_then(hex32).ok_or("bad genesis hash")?;
-    let tx = build_transaction(wallet, &selection, recipient, &chain_id, change).map_err(|e| e.to_string())?;
+    let tx = payment(wallet, &scan.mature(), recipient, amount, &chain_id, change)?;
     let hex: String = tx.encode().iter().map(|b| format!("{b:02x}")).collect();
     let sent = remote::call(&node, "sendrawtransaction", vec![Value::String(hex)])?;
     sent.as_str().map(str::to_string).ok_or_else(|| "transaction id is not a string".to_string())
+}
+
+/// The signed transaction of a payment. Its fee is `FEE`, or its size in bytes when the payment spends so many
+/// coins that the size is larger: the node refuses less than one base unit per byte.
+fn payment(
+    wallet: &Wallet,
+    coins: &[OwnedUtxo],
+    recipient: [u8; 32],
+    amount: u64,
+    chain_id: &[u8; 32],
+    change: [u8; 32],
+) -> Result<Transaction, String> {
+    match pay(wallet, coins, &[(recipient, amount)], chain_id, change) {
+        Ok((tx, _)) => Ok(tx),
+        Err(WalletError::Select(e)) => Err(select_error(&e)),
+        Err(e) => Err(e.to_string()),
+    }
 }
 
 /// Why the coins of the account do not make the payment, in words for the screen and amounts in NEB.
@@ -203,6 +221,30 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).expect("a temporary folder");
         dir.join("wallet.txt")
+    }
+
+    // 100 coins of 1 NEB make a transaction larger than 10,000 bytes: a fee of `FEE` would be refused by the node.
+    #[test]
+    fn a_payment_of_many_coins_pays_one_base_unit_per_byte() {
+        let mut wallet = Wallet::empty("");
+        wallet.keys = vec![WalletKey::from_secret([5u8; 32])];
+        let lock = wallet.keys[0].lock_data;
+        let coins: Vec<OwnedUtxo> = (0..120)
+            .map(|index| OwnedUtxo {
+                outpoint: neb_chain::OutPoint { txid: [4u8; 32], index },
+                amount: 100_000_000,
+                lock_type: neb_chain::tx::LOCK_SINGLE,
+                lock_data: lock,
+                height: 1,
+                coinbase: false,
+            })
+            .collect();
+        let tx = payment(&wallet, &coins, [1u8; 32], 100 * 100_000_000, &[7u8; 32], lock).expect("a payment");
+        let size = tx.encode().len() as u64;
+        let spent = tx.inputs.len() as u64 * 100_000_000;
+        let fee = spent - tx.outputs.iter().map(|o| o.amount).sum::<u64>();
+        assert!(size > FEE, "the test needs a transaction larger than the fixed fee, got {size}");
+        assert!(fee >= size, "fee {fee} below one base unit per byte of {size}");
     }
 
     #[test]
