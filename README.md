@@ -10,6 +10,7 @@ Status: early. CI builds and tests it on Windows and Linux; the macOS job has no
 - Accounts: one per key in the key file. Click the brand to switch accounts, import a key or create one.
 - Shows the balance: spendable coins and coins still maturing.
 - Receive: the address as text and as a QR code.
+- From block 41940, Receive also shows a 63-character address that you spend with ML-DSA-65 (FIPS 204) and Ed25519 together.
 - Send: an address and an amount, a review screen with the fee, then the payment.
 - Locks itself after 5 minutes without activity.
 

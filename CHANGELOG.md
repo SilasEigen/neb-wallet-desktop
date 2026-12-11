@@ -3,6 +3,15 @@
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/).
 
+## [0.2.0] - 2026-12-11
+
+- Receive shows a second address for the account once the chain takes it, from block 41940 on the main network:
+  63 characters, starting with `neb1q`. You spend its coins with two signatures, ML-DSA-65 (FIPS 204) and Ed25519.
+  The standard address stays the default and works as before.
+- Send accepts a 63-character address. The chain takes a payment to one from block 41940.
+- The balance counts the coins of both addresses.
+- Built against NEB 1.2.0, with dependencies at their current releases.
+
 ## [0.1.1] - 2026-12-05
 
 - A payment that spends many coins is no longer refused with "fee below 1 base unit per byte": its fee is the
