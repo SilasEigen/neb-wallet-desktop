@@ -13,10 +13,10 @@ path = "src/main.rs"
 
 [dependencies]
 # The wallet library of the NEB project, pinned to a release tag: keys, chain scan, coin selection, signing.
-neb-wallet = { git = "https://github.com/SilasEigen/neb", tag = "v1.1.0" }
+neb-wallet = { git = "https://github.com/SilasEigen/neb", tag = "v1.2.0" }
 # Two crates of the same release: the outputs of the chain and the JSON of the node.
-neb-chain = { git = "https://github.com/SilasEigen/neb", tag = "v1.1.0" }
-neb-json = { git = "https://github.com/SilasEigen/neb", tag = "v1.1.0" }
+neb-chain = { git = "https://github.com/SilasEigen/neb", tag = "v1.2.0" }
+neb-json = { git = "https://github.com/SilasEigen/neb", tag = "v1.2.0" }
 # HTTPS for the public node, with rustls: no system TLS library to install.
 ureq = { version = "2", default-features = false, features = ["tls"] }
 # The window toolkit. Pinned to a minor version: its API changes between minor versions.

@@ -6,7 +6,9 @@
 use std::time::Duration;
 
 use neb_chain::OutPoint;
+use neb_chain::tx::LOCK_KEYED;
 use neb_json::Value;
+use neb_wallet::pq::PqKeys;
 use neb_wallet::wallet::{OwnedUtxo, Scan};
 use neb_wallet::{RpcClient, Wallet};
 
@@ -79,13 +81,35 @@ fn local(node: &str) -> bool {
     !node.starts_with("https://")
 }
 
-/// The unspent outputs of the wallet keys on the best chain of `node`, whose height is `tip`.
+/// The chain id of `node`: the id of its genesis block (spec/node.md section 5.2).
+pub fn chain_id(node: &str) -> Result<[u8; 32], String> {
+    let genesis = call(node, "getblockhash", vec![Value::Number(0)])?;
+    genesis.as_str().and_then(hex32).ok_or_else(|| "bad genesis hash".to_string())
+}
+
+/// The lock of the address of `wallet` that an Ed25519 signature and an ML-DSA-65 signature spend together
+/// (spec/pq-locks.md), on the chain `chain_id`. This is the key lock the window shows.
+pub fn keyed_lock(wallet: &Wallet, chain_id: &[u8; 32]) -> Option<[u8; 32]> {
+    wallet.keys.first().map(|key| PqKeys::of(&key.secret, chain_id).pair_lock)
+}
+
+/// The unspent outputs of the wallet keys on the best chain of `node`, whose height is `tip`: those of their
+/// Ed25519 locks and those of their two key locks.
 pub fn scan(node: &str, tip: u32, wallet: &Wallet) -> Result<Scan, String> {
+    let chain_id = chain_id(node)?;
+    let hex = |lock: &[u8; 32]| lock.iter().map(|b| format!("{b:02x}")).collect::<String>();
     let mut utxos = Vec::new();
     for key in &wallet.keys {
-        for lock in [key.lock_hex(), key.multisig_lock_hex()] {
+        let keyed = PqKeys::of(&key.secret, &chain_id);
+        let locks = [
+            (key.lock_hex(), false),
+            (key.multisig_lock_hex(), false),
+            (hex(&keyed.pair_lock), true),
+            (hex(&keyed.slh_dsa_lock), true),
+        ];
+        for (lock, keyed) in locks {
             match call(node, "getutxos", vec![Value::String(lock.clone())]) {
-                Ok(list) => utxos.extend(owned(&list, &lock, wallet)?),
+                Ok(list) => utxos.extend(owned(&list, &lock, wallet, keyed)?),
                 // A node older than `getutxos`, or a lock with more outputs than one call gives: on this computer
                 // the library reads the chain block by block.
                 Err(e) if (e.contains("method not found") || e.contains("too many outputs")) && local(node) => {
@@ -100,15 +124,17 @@ pub fn scan(node: &str, tip: u32, wallet: &Wallet) -> Result<Scan, String> {
 }
 
 /// Reads the answer of `getutxos` for `lock`. An output that no key of the wallet can spend is left out: anybody can
-/// create an output with the lock data of somebody else under another lock type.
-fn owned(list: &Value, lock: &str, wallet: &Wallet) -> Result<Vec<OwnedUtxo>, String> {
+/// create an output with the lock data of somebody else under another lock type. `keyed` tells that `lock` is a
+/// key lock of the wallet, which holds outputs of that type only.
+fn owned(list: &Value, lock: &str, wallet: &Wallet, keyed: bool) -> Result<Vec<OwnedUtxo>, String> {
     let bad = || "the node gave an output that cannot be read".to_string();
     let lock_data = hex32(lock).ok_or_else(bad)?;
     let mut utxos = Vec::new();
     for output in list.as_array().ok_or_else(bad)? {
         let int = |name: &str| output.get(name).and_then(Value::as_u64).ok_or_else(bad);
         let lock_type = u8::try_from(int("locktype")?).map_err(|_| bad())?;
-        if wallet.key_for_output(lock_type, &lock_data).is_none() {
+        let ours = if keyed { lock_type == LOCK_KEYED } else { wallet.key_for_output(lock_type, &lock_data).is_some() };
+        if !ours {
             continue;
         }
         let txid = output.get("txid").and_then(Value::as_str).and_then(hex32).ok_or_else(bad)?;
@@ -152,7 +178,7 @@ mod tests {
             r#"[{{"txid":"{txid}","index":1,"amount":2000000000,"locktype":1,"height":7,"coinbase":true}},
                 {{"txid":"{txid}","index":2,"amount":5,"locktype":2,"height":8,"coinbase":false}}]"#
         );
-        let utxos = owned(&neb_json::parse(&answer).unwrap(), &lock, &wallet).unwrap();
+        let utxos = owned(&neb_json::parse(&answer).unwrap(), &lock, &wallet, false).unwrap();
         assert_eq!(utxos.len(), 1);
         let first = &utxos[0];
         assert_eq!((first.outpoint.index, first.amount, first.height, first.coinbase), (1, 2_000_000_000, 7, true));
@@ -195,7 +221,7 @@ mod tests {
             r#"[{"index":0}]"#,
         ];
         for answer in unreadable {
-            assert!(owned(&neb_json::parse(answer).unwrap(), &lock, &wallet).is_err(), "{answer}");
+            assert!(owned(&neb_json::parse(answer).unwrap(), &lock, &wallet, false).is_err(), "{answer}");
         }
     }
 }

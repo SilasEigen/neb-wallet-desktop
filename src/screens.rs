@@ -214,25 +214,45 @@ impl App {
 
     pub(crate) fn receive_screen(&mut self, ui: &mut Ui) {
         if title(ui, "Receive") {
+            self.keyed_shown = false;
             self.go(Screen::Home);
             return;
         }
-        let address = self.wallet.as_ref().map(|w| backend::address(w)).unwrap_or_default();
+        let standard = self.wallet.as_ref().map(|w| backend::address(w)).unwrap_or_default();
+        // The second address of the account exists once the chain takes key locks (spec/pq-locks.md).
+        let keyed = self.balance.as_ref().map(|b| b.keyed_address.clone()).unwrap_or_default();
+        let shown = self.keyed_shown && !keyed.is_empty();
+        let address = if shown { keyed.clone() } else { standard };
         ui.vertical_centered(|ui| {
-            if let Some(code) = &self.code {
+            if shown {
+                if let Some(code) = qr::encode(&address) {
+                    self.draw_code(ui, &code, 250.0);
+                }
+            } else if let Some(code) = &self.code {
                 self.draw_code(ui, code, 250.0);
             }
             ui.add_space(14.0);
-            caption(ui, "YOUR ADDRESS");
+            caption(ui, if shown { "YOUR ML-DSA-65 + ED25519 ADDRESS" } else { "YOUR ADDRESS" });
             ui.label(text(wrapped(&address), 17.0, WHITE));
             ui.add_space(8.0);
-            ui.label(text("Give it to the sender,\nto your miner or to your pool.", 12.0, GREY));
+            let note = if shown {
+                "Coins sent here are spent with two signatures:\nML-DSA-65 (FIPS 204) and Ed25519."
+            } else {
+                "Give it to the sender,\nto your miner or to your pool."
+            };
+            ui.label(text(note, 12.0, GREY));
         });
         ui.with_layout(Layout::bottom_up(Align::Center), |ui| {
             let fresh = self.copied.is_some_and(|t| t.elapsed() < Duration::from_secs(2));
             if wide(ui, if fresh { "Copied" } else { "Copy Address" }, true, true) {
                 ui.ctx().copy_text(address.clone());
                 self.copied = Some(Instant::now());
+            }
+            if !keyed.is_empty() {
+                let label = if shown { "Show Standard Address" } else { "Show ML-DSA-65 + Ed25519 Address" };
+                if wide(ui, label, false, true) {
+                    self.keyed_shown = !shown;
+                }
             }
         });
     }

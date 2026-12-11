@@ -3,9 +3,14 @@
 use std::path::{Path, PathBuf};
 
 use neb_chain::Transaction;
+use neb_chain::auth::Lock;
 use neb_json::Value;
-use neb_wallet::wallet::{OwnedUtxo, change_lock, recipient_lock};
-use neb_wallet::{FEE, SelectError, Wallet, WalletError, WalletKey, format_amount, parse_amount, pay};
+use neb_wallet::pq::{self, Signer};
+use neb_wallet::wallet::{OwnedUtxo, change_lock};
+use neb_wallet::{
+    ADDRESS_PREFIX, FEE, SelectError, Wallet, WalletError, WalletKey, decode_recipient, encode_keyed_address,
+    format_amount, parse_amount, pay_with,
+};
 
 use crate::remote;
 
@@ -119,6 +124,8 @@ pub struct Balance {
     pub maturing: String,
     /// The answer came from the public node: no node answered on this computer.
     pub public: bool,
+    /// The address of the account that an ML-DSA-65 signature spends; empty while the chain has no such addresses.
+    pub keyed_address: String,
 }
 
 /// Asks the first node that answers: the saved one, then the public node when the saved one is the default.
@@ -126,11 +133,23 @@ pub fn balance(wallet: &Wallet, node: &str) -> Result<Balance, String> {
     let (node, tip) = remote::reach(node)?;
     let scan = remote::scan(&node, tip, wallet)?;
     let (mature, all) = (scan.mature_balance(), scan.balance());
+    // A node says in `getinfo` whether the next block takes key locks; an older node does not say it.
+    let key_locks = remote::call(&node, "getinfo", vec![])
+        .ok()
+        .and_then(|info| info.get("keylocks").and_then(Value::as_bool))
+        .unwrap_or(false);
+    let keyed_address = if key_locks {
+        let lock = remote::keyed_lock(wallet, &remote::chain_id(&node)?).ok_or("the wallet has no keys")?;
+        encode_keyed_address(ADDRESS_PREFIX, &lock)
+    } else {
+        String::new()
+    };
     Ok(Balance {
         height: scan.tip_height,
         spendable: format_amount(mature),
         maturing: if all > mature { format_amount(all - mature) } else { String::new() },
         public: node == remote::PUBLIC_NODE,
+        keyed_address,
     })
 }
 
@@ -147,7 +166,7 @@ pub fn tidy(text: &mut String) {
 
 /// True when `text` is an address of the network.
 pub fn is_address(text: &str) -> bool {
-    recipient_lock(text.trim()).is_ok()
+    decode_recipient(ADDRESS_PREFIX, text.trim()).is_ok()
 }
 
 /// True when `text` is an amount above zero.
@@ -158,14 +177,22 @@ pub fn is_amount(text: &str) -> bool {
 /// Signs and submits a payment; returns the transaction id. The steps are those of `neb-wallet send`.
 pub fn send(wallet: &Wallet, node: &str, to: &str, amount: &str) -> Result<String, String> {
     let amount = parse_amount(amount.trim()).map_err(|e| e.to_string())?;
-    let recipient = recipient_lock(to.trim()).map_err(|e| e.to_string())?;
+    let recipient = decode_recipient(ADDRESS_PREFIX, to.trim()).map_err(|e| e.to_string())?;
     let change = change_lock(wallet).map_err(|e| e.to_string())?;
     let (node, tip) = remote::reach(node)?;
     let scan = remote::scan(&node, tip, wallet)?;
-    // The chain id is the genesis block id (spec/node.md section 5.2).
-    let genesis = remote::call(&node, "getblockhash", vec![Value::Number(0)])?;
-    let chain_id = genesis.as_str().and_then(hex32).ok_or("bad genesis hash")?;
-    let tx = payment(wallet, &scan.mature(), recipient, amount, &chain_id, change)?;
+    let chain_id = remote::chain_id(&node)?;
+    // The state of a lock at the tip; a node without `getlock` has open locks only. The code is the one of an
+    // unknown method, whatever the node or the public endpoint writes next to it.
+    let state_of = |lock: &Lock| match remote::call(&node, "getlock", pq::lock_state_params(lock)) {
+        Ok(answer) => pq::read_lock_state(&answer),
+        Err(e) if e.ends_with("(code -32601)") => Ok(None),
+        Err(e) => Err(WalletError::Rpc(e)),
+    };
+    let signer =
+        Signer::with_states(wallet, chain_id, scan.tip_height + 1, &scan.utxos, state_of).map_err(|e| e.to_string())?;
+    let coins: Vec<OwnedUtxo> = scan.mature().into_iter().filter(|u| signer.spendable(u)).collect();
+    let tx = payment(wallet, &coins, recipient, amount, &chain_id, change, Some(&signer))?;
     let hex: String = tx.encode().iter().map(|b| format!("{b:02x}")).collect();
     let sent = remote::call(&node, "sendrawtransaction", vec![Value::String(hex)])?;
     sent.as_str().map(str::to_string).ok_or_else(|| "transaction id is not a string".to_string())
@@ -176,12 +203,13 @@ pub fn send(wallet: &Wallet, node: &str, to: &str, amount: &str) -> Result<Strin
 fn payment(
     wallet: &Wallet,
     coins: &[OwnedUtxo],
-    recipient: [u8; 32],
+    recipient: Lock,
     amount: u64,
     chain_id: &[u8; 32],
     change: [u8; 32],
+    signer: Option<&Signer>,
 ) -> Result<Transaction, String> {
-    match pay(wallet, coins, &[(recipient, amount)], chain_id, change) {
+    match pay_with(wallet, coins, &[(recipient, amount)], chain_id, change, signer) {
         Ok((tx, _)) => Ok(tx),
         Err(WalletError::Select(e)) => Err(select_error(&e)),
         Err(e) => Err(e.to_string()),
@@ -239,7 +267,16 @@ mod tests {
                 coinbase: false,
             })
             .collect();
-        let tx = payment(&wallet, &coins, [1u8; 32], 100 * 100_000_000, &[7u8; 32], lock).expect("a payment");
+        let tx = payment(
+            &wallet,
+            &coins,
+            (neb_chain::tx::LOCK_SINGLE, [1u8; 32]),
+            100 * 100_000_000,
+            &[7u8; 32],
+            lock,
+            None,
+        )
+        .expect("a payment");
         let size = tx.encode().len() as u64;
         let spent = tx.inputs.len() as u64 * 100_000_000;
         let fee = spent - tx.outputs.iter().map(|o| o.amount).sum::<u64>();
@@ -315,5 +352,7 @@ mod tests {
         assert!(!is_amount("0"));
         assert!(!is_amount("abc"));
         assert!(!is_address("neb1bad"));
+        // the address of a key lock is an address too
+        assert!(is_address(&encode_keyed_address(ADDRESS_PREFIX, &[9u8; 32])));
     }
 }

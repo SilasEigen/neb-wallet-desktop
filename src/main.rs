@@ -109,6 +109,8 @@ struct App {
     amount: String,
     node_edit: String,
     key_shown: bool,
+    /// The Receive screen shows the address that an ML-DSA-65 signature and an Ed25519 signature spend together.
+    keyed_shown: bool,
     copied: Option<Instant>,
     last_active: Instant,
     tx: Sender<Msg>,
@@ -156,6 +158,7 @@ impl App {
             to: String::new(),
             amount: String::new(),
             key_shown: false,
+            keyed_shown: false,
             copied: None,
             last_active: Instant::now(),
             tx,
@@ -177,6 +180,10 @@ impl App {
         self.open(ctx, wallet);
         match std::env::var("NEB_WALLET_SCREEN").as_deref() {
             Ok("receive") => self.screen = Screen::Receive,
+            Ok("receive-keyed") => {
+                self.keyed_shown = true;
+                self.screen = Screen::Receive;
+            }
             Ok("send") => self.screen = Screen::Send,
             Ok("review") => {
                 self.to = backend::address(self.wallet.as_ref().expect("an open wallet"));
