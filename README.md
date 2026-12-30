@@ -11,6 +11,7 @@ Status: early. CI builds and tests it on Windows and Linux; the macOS job has no
 - Shows the balance: spendable coins and coins still maturing.
 - Receive: the address as text and as a QR code.
 - From block 41940, Receive also shows a 63-character address that you spend with ML-DSA-65 (FIPS 204) and Ed25519 together.
+- Upgrades your address to post-quantum signatures, without changing it.
 - Send: an address and an amount, a review screen with the fee, then the payment.
 - Locks itself after 5 minutes without activity.
 
@@ -19,6 +20,12 @@ Status: early. CI builds and tests it on Windows and Linux; the macOS job has no
 The wallet reads the chain from a NEB node over JSON-RPC. It first tries a node on the same computer, `http://127.0.0.1:8432` (a mainnet node's port). When none answers, it asks the project's public node over HTTPS. The public node only reports balances and relays signed payments: the key never leaves your computer.
 
 To run your own node, see the [mainnet guide](https://github.com/SilasEigen/neb/blob/main/docs/mainnet.md). You can set another node address in Settings.
+
+## Upgrading an address
+
+"Upgrade my address" moves your address from Ed25519 to ML-DSA-65 (FIPS 204) and Ed25519 together. The address and the secret key stay the same. It takes two steps, 100 blocks apart, and you can't send from the address in between. The fees are 0.0001 NEB and 0.0007 NEB. You can't undo it.
+
+The last step makes the old Ed25519 key public. Your address is closed by then, so that key can't spend from it. It could still spend coins on another network or in a multisig address: don't upgrade a key you use there. The wallet relies on the node to say that the address is closed. For a large amount, use your own node.
 
 ## Privacy
 

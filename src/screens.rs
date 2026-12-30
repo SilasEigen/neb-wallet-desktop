@@ -10,6 +10,7 @@ use crate::ui::{
     CARD, EDGE, GREEN, GREY, GROUND, WHITE, account_row, caption, card, entered, field, round, text, tile, title, wide,
     wide_in_card, wrapped,
 };
+use crate::upgrade::State;
 use crate::{App, Msg, Purpose, Screen, backend, qr};
 
 impl App {
@@ -200,16 +201,23 @@ impl App {
                 ui.label(text("The node did not answer.", 14.0, WHITE));
                 ui.label(text(&self.node_error, 12.0, GREY));
                 ui.label(text(format!("Node: {}", self.node), 12.0, GREY));
-            } else if let Some(b) = self.balance.as_ref().filter(|b| !b.maturing.is_empty()) {
+            } else if let Some(b) = self.balance.as_ref().filter(|b| !(b.maturing.is_empty() && b.held.is_empty())) {
                 ui.label(text(format!("Spendable   {} NEB", hide(&b.spendable)), 14.0, WHITE));
-                ui.label(text(format!("Maturing  + {} NEB", hide(&b.maturing)), 14.0, GREEN));
-                ui.label(text("A mined block can be spent 100 blocks after it was found.", 12.0, GREY));
+                if !b.held.is_empty() {
+                    ui.label(text(format!("On hold   + {} NEB", hide(&b.held)), 14.0, GREEN));
+                    ui.label(text("You can send them once you finish the address upgrade.", 12.0, GREY));
+                }
+                if !b.maturing.is_empty() {
+                    ui.label(text(format!("Maturing  + {} NEB", hide(&b.maturing)), 14.0, GREEN));
+                    ui.label(text("A mined block can be spent 100 blocks after it was found.", 12.0, GREY));
+                }
             } else {
                 let first = if self.balance.is_some() { "Nothing is maturing." } else { "No figure yet." };
                 ui.label(text(first, 14.0, WHITE));
                 ui.label(text("Coins you receive or mine appear here.", 12.0, GREY));
             }
         });
+        self.upgrade_button(ui);
     }
 
     pub(crate) fn receive_screen(&mut self, ui: &mut Ui) {
@@ -237,6 +245,8 @@ impl App {
             ui.add_space(8.0);
             let note = if shown {
                 "Coins sent here are spent with two signatures:\nML-DSA-65 (FIPS 204) and Ed25519."
+            } else if self.balance.as_ref().is_some_and(|b| b.upgrade == State::Done) {
+                "Upgraded: ML-DSA-65 (FIPS 204) and\nEd25519 spend it together."
             } else {
                 "Give it to the sender,\nto your miner or to your pool."
             };

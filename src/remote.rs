@@ -87,6 +87,11 @@ pub fn chain_id(node: &str) -> Result<[u8; 32], String> {
     genesis.as_str().and_then(hex32).ok_or_else(|| "bad genesis hash".to_string())
 }
 
+/// True for the chain id of the main network.
+pub fn is_mainnet(chain_id: &[u8; 32]) -> bool {
+    hex32(MAINNET).as_ref() == Some(chain_id)
+}
+
 /// The lock of the address of `wallet` that an Ed25519 signature and an ML-DSA-65 signature spend together
 /// (spec/pq-locks.md), on the chain `chain_id`. This is the key lock the window shows.
 pub fn keyed_lock(wallet: &Wallet, chain_id: &[u8; 32]) -> Option<[u8; 32]> {

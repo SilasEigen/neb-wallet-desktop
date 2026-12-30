@@ -8,6 +8,7 @@ mod qr;
 mod remote;
 mod screens;
 mod ui;
+mod upgrade;
 
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender, channel};
@@ -67,6 +68,7 @@ enum Screen {
     /// With the transaction id.
     Sent(String),
     Settings,
+    Upgrade,
     KeyPassword,
     /// With the secret, and whether the wallet was just created.
     Key(String, bool),
@@ -82,6 +84,8 @@ enum Msg {
     Balance(usize, Result<Balance, String>),
     Sent(Result<String, String>),
     Key(Result<String, String>),
+    /// With the step of the upgrade that the node took.
+    Upgrade(Result<upgrade::Sent, String>),
 }
 
 struct App {
@@ -111,6 +115,9 @@ struct App {
     key_shown: bool,
     /// The Receive screen shows the address that an ML-DSA-65 signature and an Ed25519 signature spend together.
     keyed_shown: bool,
+    /// The user confirmed that the key is used on this network only.
+    only_here: bool,
+    step_sent: Option<upgrade::Sent>,
     copied: Option<Instant>,
     last_active: Instant,
     tx: Sender<Msg>,
@@ -159,6 +166,8 @@ impl App {
             amount: String::new(),
             key_shown: false,
             keyed_shown: false,
+            only_here: false,
+            step_sent: None,
             copied: None,
             last_active: Instant::now(),
             tx,
@@ -191,6 +200,7 @@ impl App {
                 self.screen = Screen::Review;
             }
             Ok("settings") => self.screen = Screen::Settings,
+            Ok("upgrade") => self.screen = Screen::Upgrade,
             Ok("key") => self.screen = Screen::Key("0".repeat(64), true),
             _ => {}
         }
@@ -295,6 +305,17 @@ impl App {
                     Err(e) => self.error = e,
                 }
             }
+            Msg::Upgrade(result) => {
+                self.busy = false;
+                self.only_here = false;
+                match result {
+                    Ok(sent) => {
+                        self.step_sent = Some(sent);
+                        self.refresh(ctx);
+                    }
+                    Err(e) => self.error = e,
+                }
+            }
             Msg::Key(result) => {
                 self.busy = false;
                 match result {
@@ -348,6 +369,7 @@ impl eframe::App for App {
                 Screen::Review => self.review(ui),
                 Screen::Sent(txid) => self.sent(ui, txid),
                 Screen::Settings => self.settings(ui),
+                Screen::Upgrade => self.upgrade_screen(ui),
                 Screen::KeyPassword => self.key_password(ui),
                 Screen::Key(secret, new) => self.key(ui, secret, *new),
                 Screen::Drawing => {}

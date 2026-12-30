@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 
 use neb_chain::Transaction;
 use neb_chain::auth::Lock;
+use neb_chain::tx::LOCK_SINGLE;
 use neb_json::Value;
 use neb_wallet::pq::{self, Signer};
 use neb_wallet::wallet::{OwnedUtxo, change_lock};
@@ -12,7 +13,7 @@ use neb_wallet::{
     format_amount, parse_amount, pay_with,
 };
 
-use crate::remote;
+use crate::{remote, upgrade};
 
 pub const DEFAULT_NODE: &str = "http://127.0.0.1:8432";
 
@@ -116,16 +117,20 @@ pub fn address(wallet: &Wallet) -> String {
 }
 
 /// What the node says of the coins of the wallet, as texts ready to show.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Balance {
     pub height: u32,
     pub spendable: String,
     /// Coinbase outputs younger than 100 blocks; empty when there are none.
     pub maturing: String,
+    /// Coins of an address that is closed until it has its new key; empty when there are none.
+    pub held: String,
     /// The answer came from the public node: no node answered on this computer.
     pub public: bool,
     /// The address of the account that an ML-DSA-65 signature spends; empty while the chain has no such addresses.
     pub keyed_address: String,
+    /// Where the standard address of the account stands in its upgrade to a post-quantum key.
+    pub upgrade: upgrade::State,
 }
 
 /// Asks the first node that answers: the saved one, then the public node when the saved one is the default.
@@ -133,23 +138,35 @@ pub fn balance(wallet: &Wallet, node: &str) -> Result<Balance, String> {
     let (node, tip) = remote::reach(node)?;
     let scan = remote::scan(&node, tip, wallet)?;
     let (mature, all) = (scan.mature_balance(), scan.balance());
+    let mut held = 0;
+    let mut state = upgrade::State::Blocked(upgrade::NO_ANSWER);
     // A node says in `getinfo` whether the next block takes key locks; an older node does not say it.
     let key_locks = remote::call(&node, "getinfo", vec![])
         .ok()
         .and_then(|info| info.get("keylocks").and_then(Value::as_bool))
         .unwrap_or(false);
     let keyed_address = if key_locks {
-        let lock = remote::keyed_lock(wallet, &remote::chain_id(&node)?).ok_or("the wallet has no keys")?;
+        let chain_id = remote::chain_id(&node)?;
+        let lock = remote::keyed_lock(wallet, &chain_id).ok_or("the wallet has no keys")?;
+        let key = wallet.keys.first().ok_or("the wallet has no keys")?;
+        let closed;
+        (state, closed) = upgrade::state(&node, &chain_id, key, &scan.utxos, scan.tip_height + 1)?;
+        if closed {
+            let of_address = |u: &&OwnedUtxo| (u.lock_type, u.lock_data) == (LOCK_SINGLE, key.lock_data);
+            held = scan.mature().iter().filter(of_address).map(|u| u.amount).sum();
+        }
         encode_keyed_address(ADDRESS_PREFIX, &lock)
     } else {
         String::new()
     };
     Ok(Balance {
         height: scan.tip_height,
-        spendable: format_amount(mature),
+        spendable: format_amount(mature - held),
         maturing: if all > mature { format_amount(all - mature) } else { String::new() },
+        held: if held > 0 { format_amount(held) } else { String::new() },
         public: node == remote::PUBLIC_NODE,
         keyed_address,
+        upgrade: state,
     })
 }
 
@@ -193,8 +210,13 @@ pub fn send(wallet: &Wallet, node: &str, to: &str, amount: &str) -> Result<Strin
         Signer::with_states(wallet, chain_id, scan.tip_height + 1, &scan.utxos, state_of).map_err(|e| e.to_string())?;
     let coins: Vec<OwnedUtxo> = scan.mature().into_iter().filter(|u| signer.spendable(u)).collect();
     let tx = payment(wallet, &coins, recipient, amount, &chain_id, change, Some(&signer))?;
+    submit(&node, &tx)
+}
+
+/// Gives `tx` to `node`; returns the transaction id.
+pub(crate) fn submit(node: &str, tx: &Transaction) -> Result<String, String> {
     let hex: String = tx.encode().iter().map(|b| format!("{b:02x}")).collect();
-    let sent = remote::call(&node, "sendrawtransaction", vec![Value::String(hex)])?;
+    let sent = remote::call(node, "sendrawtransaction", vec![Value::String(hex)])?;
     sent.as_str().map(str::to_string).ok_or_else(|| "transaction id is not a string".to_string())
 }
 
