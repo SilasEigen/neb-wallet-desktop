@@ -3,7 +3,7 @@
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/).
 
-## [Unreleased]
+## [0.3.0] - 2026-12-30
 
 - "Upgrade my address" on the home screen: your address takes ML-DSA-65 (FIPS 204) and Ed25519 signatures together,
   and stays the same. It takes two steps, 100 blocks apart, and costs 0.0008 NEB in fees. You can't send from the
