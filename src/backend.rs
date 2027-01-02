@@ -123,7 +123,8 @@ pub struct Balance {
     pub spendable: String,
     /// Coinbase outputs younger than 100 blocks; empty when there are none.
     pub maturing: String,
-    /// Coins of an address that is closed until it has its new key; empty when there are none.
+    /// Coins of an address that is closed until it has its new key, or that waits 100 blocks after the seed height;
+    /// empty when there are none.
     pub held: String,
     /// The answer came from the public node: no node answered on this computer.
     pub public: bool,
@@ -150,8 +151,9 @@ pub fn balance(wallet: &Wallet, node: &str) -> Result<Balance, String> {
         let lock = remote::keyed_lock(wallet, &chain_id).ok_or("the wallet has no keys")?;
         let key = wallet.keys.first().ok_or("the wallet has no keys")?;
         let closed;
-        (state, closed) = upgrade::state(&node, &chain_id, key, &scan.utxos, scan.tip_height + 1)?;
-        if closed {
+        let seed = seed_rule(&node, &chain_id).0;
+        (state, closed) = upgrade::state(&node, &chain_id, key, &scan.utxos, scan.tip_height + 1, seed)?;
+        if closed || matches!(state, upgrade::State::Sealed { .. }) {
             let of_address = |u: &&OwnedUtxo| (u.lock_type, u.lock_data) == (LOCK_SINGLE, key.lock_data);
             held = scan.mature().iter().filter(of_address).map(|u| u.amount).sum();
         }
@@ -206,11 +208,22 @@ pub fn send(wallet: &Wallet, node: &str, to: &str, amount: &str) -> Result<Strin
         Err(e) if e.ends_with("(code -32601)") => Ok(None),
         Err(e) => Err(WalletError::Rpc(e)),
     };
-    let signer =
-        Signer::with_states(wallet, chain_id, scan.tip_height + 1, &scan.utxos, state_of).map_err(|e| e.to_string())?;
+    let (seed, publish) = seed_rule(&node, &chain_id);
+    let signer = Signer::with_states(wallet, chain_id, scan.tip_height + 1, &scan.utxos, state_of)
+        .map_err(|e| e.to_string())?
+        .sealed_from(seed, publish);
     let coins: Vec<OwnedUtxo> = scan.mature().into_iter().filter(|u| signer.spendable(u)).collect();
     let tx = payment(wallet, &coins, recipient, amount, &chain_id, change, Some(&signer))?;
     submit(&node, &tx)
+}
+
+/// The seed height of the chain of `node`, and whether a payment may carry the proof of a seed, which publishes an
+/// Ed25519 key (spec/pq-locks.md section 6.6). On the main network the wallet library holds the height and takes it
+/// from no node. On another chain the node reports it, and only a debug build pays with a proof there.
+pub(crate) fn seed_rule(node: &str, chain_id: &[u8; 32]) -> (Option<u32>, bool) {
+    let told = remote::call(node, "getinfo", vec![]).ok().and_then(|info| pq::read_seed_from(&info));
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+    pq::seed_rule(chain_id, told, cfg!(debug_assertions), now)
 }
 
 /// Gives `tx` to `node`; returns the transaction id.

@@ -3,6 +3,9 @@
 //!
 //! The second step publishes the signing half of the old Ed25519 key. That is safe on the network where the address
 //! is closed and nowhere else, so nothing here guesses the state of an address: the node must say it.
+//!
+//! From the seed height of the chain (section 6.6) an address that was not closed takes no Ed25519 signature alone:
+//! 100 blocks later its first payment gives it the same key, and there is no step to take here.
 
 use eframe::egui::{Align, Checkbox, Layout, Stroke, Ui};
 use neb_chain::auth::Lock;
@@ -26,6 +29,10 @@ const OTHER_NETWORK: &str = "This node is on another network. You can only upgra
 const MULTISIG: &str = "This key also holds coins at a multisig address, and the upgrade would let anyone take them. \
                         Send them away first.";
 const TOO_LITTLE: &str = "The address needs one spendable coin of 0.00081 NEB or more to pay both fees.";
+/// What the first payment from an address does once the seed height has passed.
+pub const SEND_UPGRADES: &str = "Your first payment from this address gives it its new key, ML-DSA-65 (FIPS 204) and \
+                                 Ed25519 together. It takes longer to prepare, its fee is about 0.0007 NEB, and it \
+                                 makes the old Ed25519 key public.";
 const TOO_LITTLE_LEFT: &str = "The address is closed. It needs one coin of 0.00071 NEB or more to pay the last fee.";
 
 /// Where the standard address of an account stands.
@@ -41,6 +48,10 @@ pub enum State {
     Finish,
     /// The address has its new key.
     Done,
+    /// The seed height has passed and the address was not closed: nothing leaves it before block `from`.
+    Sealed { from: u32 },
+    /// The seed height has passed: the next payment from the address gives it its key.
+    BySend,
 }
 
 /// The largest coin of the address of `key` that the next block may spend, when it holds `least` or more.
@@ -51,13 +62,23 @@ fn coin<'a>(key: &WalletKey, utxos: &'a [OwnedUtxo], next: u32, least: u64) -> O
         .max_by_key(|u| u.amount)
 }
 
-/// The state of the address of `key` from what the node said of its lock and of the coins of the account.
-fn judge(lock: Option<LockState>, key: &WalletKey, utxos: &[OwnedUtxo], next: u32) -> State {
+/// The state of the address of `key` from what the node said of its lock and of the coins of the account, on a
+/// chain whose seed height is `seed`.
+fn judge(lock: Option<LockState>, key: &WalletKey, utxos: &[OwnedUtxo], next: u32, seed: Option<u32>) -> State {
     let multisig: u64 = utxos.iter().filter(|u| u.lock_type == LOCK_MULTISIG).map(|u| u.amount).sum();
-    let from = match lock {
-        Some(LockState::Key(_)) => return State::Done,
-        Some(LockState::Closed(at)) => Some(at.saturating_add(WAIT)),
-        None => None,
+    let from = match (lock, seed) {
+        (Some(LockState::Key(_)), _) => return State::Done,
+        (Some(LockState::Closed(at)), _) => Some(at.saturating_add(WAIT)),
+        (None, Some(seed)) if next >= seed => {
+            let from = seed.saturating_add(WAIT);
+            return match () {
+                () if next < from => State::Sealed { from },
+                // The payment publishes the key, as the second step does.
+                () if multisig > FEE => State::Blocked(MULTISIG),
+                () => State::BySend,
+            };
+        }
+        (None, _) => None,
     };
     match from {
         Some(from) if next < from => State::Waiting { from },
@@ -77,6 +98,7 @@ pub fn state(
     key: &WalletKey,
     utxos: &[OwnedUtxo],
     next: u32,
+    seed: Option<u32>,
 ) -> Result<(State, bool), String> {
     let lock: Lock = (LOCK_SINGLE, key.lock_data);
     let lock = match remote::call(node, "getlock", pq::lock_state_params(&lock)) {
@@ -89,7 +111,7 @@ pub fn state(
     if !remote::is_mainnet(chain_id) && !cfg!(debug_assertions) {
         return Ok((State::Blocked(OTHER_NETWORK), closed));
     }
-    Ok((judge(lock, key, utxos, next), closed))
+    Ok((judge(lock, key, utxos, next, seed), closed))
 }
 
 /// The transaction of the step that `state` allows.
@@ -109,7 +131,7 @@ pub fn advance(wallet: &Wallet, node: &str, agreed: State) -> Result<String, Str
     let (node, tip) = remote::reach(node)?;
     let chain_id = remote::chain_id(&node)?;
     let utxos = remote::scan(&node, tip, wallet)?.utxos;
-    let (now, _) = state(&node, &chain_id, key, &utxos, tip + 1)?;
+    let (now, _) = state(&node, &chain_id, key, &utxos, tip + 1, backend::seed_rule(&node, &chain_id).0)?;
     if now != agreed {
         return Err("The address changed since the last refresh. Go back, refresh and look again.".into());
     }
@@ -135,7 +157,8 @@ impl App {
     pub(crate) fn upgrade_button(&mut self, ui: &mut Ui) {
         let Some(state) = self.balance.as_ref().map(|b| b.upgrade) else { return };
         let (label, main) = match state {
-            State::Done => return,
+            State::Done | State::BySend => return,
+            State::Sealed { from } => (format!("Upgrade: you can send from block {from}"), false),
             State::Finish => ("Finish the upgrade".to_string(), true),
             State::Waiting { from } => (format!("Upgrade: next step at block {from}"), false),
             State::Open | State::Blocked(_) => ("Upgrade my address".to_string(), false),
@@ -210,6 +233,19 @@ impl App {
                 State::Done => {
                     line("This address is upgraded: ML-DSA-65 and Ed25519 spend it together.", GREEN);
                 }
+                State::Sealed { from } => {
+                    line(
+                        &format!(
+                            "This address no longer takes its Ed25519 signature alone. You can send from block {from}."
+                        ),
+                        WHITE,
+                    );
+                    line(&format!("The chain is at block {height}. You can still receive on this address."), GREY);
+                    line(SEND_UPGRADES, GREY);
+                }
+                State::BySend => {
+                    line(SEND_UPGRADES, WHITE);
+                }
             }
         });
         let ask = !sent && matches!(state, State::Open | State::Finish);
@@ -259,23 +295,23 @@ mod tests {
     fn the_key_is_attached_100_blocks_after_the_close_and_not_before() {
         let key = WalletKey::from_secret([5; 32]);
         let coins = [output(&key, LOCK_SINGLE, 100_000)];
-        let at = |next| judge(Some(LockState::Closed(1000)), &key, &coins, next);
+        let at = |next| judge(Some(LockState::Closed(1000)), &key, &coins, next, None);
         assert_eq!(at(1001), State::Waiting { from: 1100 });
         assert_eq!(at(1099), State::Waiting { from: 1100 });
         assert_eq!(at(1100), State::Finish);
-        assert_eq!(judge(Some(LockState::Key([1; 32])), &key, &coins, 1100), State::Done);
+        assert_eq!(judge(Some(LockState::Key([1; 32])), &key, &coins, 1100, None), State::Done);
     }
 
     // An address closed without the coin of the second fee would stay closed.
     #[test]
     fn an_address_that_cannot_pay_both_fees_is_not_closed() {
         let key = WalletKey::from_secret([5; 32]);
-        let open = |amount| judge(None, &key, &[output(&key, LOCK_SINGLE, amount)], 1000);
+        let open = |amount| judge(None, &key, &[output(&key, LOCK_SINGLE, amount)], 1000, None);
         assert_eq!(open(80_999), State::Blocked(TOO_LITTLE));
         assert_eq!(open(81_000), State::Open);
-        assert_eq!(judge(None, &key, &[], 1000), State::Blocked(TOO_LITTLE));
+        assert_eq!(judge(None, &key, &[], 1000, None), State::Blocked(TOO_LITTLE));
         let mined = OwnedUtxo { coinbase: true, height: 950, ..output(&key, LOCK_SINGLE, 100_000_000) };
-        assert_eq!(judge(None, &key, &[mined], 1000), State::Blocked(TOO_LITTLE));
+        assert_eq!(judge(None, &key, &[mined], 1000, None), State::Blocked(TOO_LITTLE));
         // What the close leaves pays the attach.
         let coin = output(&key, LOCK_SINGLE, 81_000);
         let tx = step(State::Open, &key, &[coin], 1000, &[7; 32]).unwrap();
@@ -288,9 +324,28 @@ mod tests {
     fn a_key_with_multisig_coins_is_not_published() {
         let key = WalletKey::from_secret([5; 32]);
         let coins = |multisig| [output(&key, LOCK_SINGLE, 100_000), output(&key, LOCK_MULTISIG, multisig)];
-        assert_eq!(judge(None, &key, &coins(FEE + 1), 1000), State::Blocked(MULTISIG));
-        assert_eq!(judge(Some(LockState::Closed(1)), &key, &coins(FEE + 1), 1000), State::Blocked(MULTISIG));
-        assert_eq!(judge(Some(LockState::Closed(1)), &key, &coins(FEE), 1000), State::Finish);
+        assert_eq!(judge(None, &key, &coins(FEE + 1), 1000, None), State::Blocked(MULTISIG));
+        assert_eq!(judge(Some(LockState::Closed(1)), &key, &coins(FEE + 1), 1000, None), State::Blocked(MULTISIG));
+        assert_eq!(judge(Some(LockState::Closed(1)), &key, &coins(FEE), 1000, None), State::Finish);
+    }
+
+    // From the seed height an address that was not closed waits 100 blocks, then its first payment upgrades it.
+    #[test]
+    fn past_the_seed_height_an_open_address_has_no_step_to_take() {
+        let key = WalletKey::from_secret([5; 32]);
+        let coins = |multisig| [output(&key, LOCK_SINGLE, 100_000), output(&key, LOCK_MULTISIG, multisig)];
+        let at = |next, multisig| judge(None, &key, &coins(multisig), next, Some(2000));
+        assert_eq!(at(1999, 0), State::Open);
+        assert_eq!(at(2000, 0), State::Sealed { from: 2100 });
+        assert_eq!(at(2099, FEE + 1), State::Sealed { from: 2100 });
+        assert_eq!(at(2100, FEE), State::BySend);
+        assert_eq!(at(2100, FEE + 1), State::Blocked(MULTISIG));
+        // An address closed before the height keeps its two steps.
+        let closed = |next| judge(Some(LockState::Closed(1990)), &key, &coins(0), next, Some(2000));
+        assert_eq!((closed(2089), closed(2090)), (State::Waiting { from: 2090 }, State::Finish));
+        for state in [State::Sealed { from: 2100 }, State::BySend] {
+            assert!(step(state, &key, &coins(0), 2050, &[7; 32]).is_err());
+        }
     }
 
     #[test]

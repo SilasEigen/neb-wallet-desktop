@@ -205,7 +205,11 @@ impl App {
                 ui.label(text(format!("Spendable   {} NEB", hide(&b.spendable)), 14.0, WHITE));
                 if !b.held.is_empty() {
                     ui.label(text(format!("On hold   + {} NEB", hide(&b.held)), 14.0, GREEN));
-                    ui.label(text("You can send them once you finish the address upgrade.", 12.0, GREY));
+                    let when = match b.upgrade {
+                        State::Sealed { from } => format!("You can send them from block {from}."),
+                        _ => "You can send them once you finish the address upgrade.".into(),
+                    };
+                    ui.label(text(when, 12.0, GREY));
                 }
                 if !b.maturing.is_empty() {
                     ui.label(text(format!("Maturing  + {} NEB", hide(&b.maturing)), 14.0, GREEN));
@@ -306,6 +310,9 @@ impl App {
         field(ui, &mut self.amount, "0.0", false);
         let spendable = self.balance.as_ref().map_or("-".to_string(), |b| b.spendable.clone());
         ui.label(text(format!("Spendable {spendable} NEB \u{b7} fee from {} NEB", backend::fee()), 12.0, GREY));
+        if self.balance.as_ref().is_some_and(|b| b.upgrade == State::BySend) {
+            ui.label(text(crate::upgrade::SEND_UPGRADES, 12.0, GREY));
+        }
         // The button says what is missing, and turns green once the payment can be reviewed.
         let (has_address, has_amount) = (backend::is_address(&self.to), backend::is_amount(&self.amount));
         ui.with_layout(Layout::bottom_up(Align::Center), |ui| {
